@@ -45,6 +45,16 @@ const MAP_SOURCES = {
     name: '天地图 卫星 (需key/联网)',
     url: 'https://t0.tianditu.gov.cn/img_w/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=img&STYLE=default&TILEMATRIXSET=w&FORMAT=tiles&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&tk=YOUR_KEY',
     maxZoom: 18, sub: 'TDT'
+  },
+  esri_terrain: {
+    name: 'Esri 地形阴影 (需联网·19级)',
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Shaded_Relief/MapServer/tile/{z}/{y}/{x}',
+    maxZoom: 19, sub: 'Esri'
+  },
+  local_terrain: {
+    name: '本地地形瓦片 (tiles_terrain/)',
+    type: 'localtiles', dir: 'tiles_terrain',
+    maxZoom: 19
   }
 };
 
@@ -72,12 +82,30 @@ function toggleRoadOverlay(on){
   if(on){
     if(!overlayRoadLayer){
       overlayRoadLayer = buildTileLayer('local_road');
+      overlayRoadLayer.setOpacity(0.55);
     }
     if(!map.hasLayer(overlayRoadLayer)) overlayRoadLayer.addTo(map);
     showTip('已叠加路网图层（tiles_road/）。如未显示路网，请先下载路网瓦片到 tiles_road/ 目录。');
     setTimeout(hideTip,3000);
   } else {
     if(overlayRoadLayer && map.hasLayer(overlayRoadLayer)) map.removeLayer(overlayRoadLayer);
+  }
+}
+
+/* 叠加地形阴影图层（在卫星底图之上叠加半透明地形晕渲，用于3D地形查看） */
+let overlayTerrainLayer = null;
+let terrainSourceKey = 'esri_terrain'; // 默认在线地形阴影源；离线时可切换为 local_terrain
+function toggleTerrainOverlay(on){
+  if(on){
+    if(!overlayTerrainLayer){
+      overlayTerrainLayer = buildTileLayer(terrainSourceKey);
+      overlayTerrainLayer.setOpacity(0.45); // 半透明，让卫星图透出
+    }
+    if(!map.hasLayer(overlayTerrainLayer)) overlayTerrainLayer.addTo(map);
+    showTip('已叠加地形阴影图层（' + MAP_SOURCES[terrainSourceKey].name + '）。可配合3D模式查看地形起伏。');
+    setTimeout(hideTip,3500);
+  } else {
+    if(overlayTerrainLayer && map.hasLayer(overlayTerrainLayer)) map.removeLayer(overlayTerrainLayer);
   }
 }
 
@@ -152,14 +180,18 @@ function buildTileLayer(key) {
 
 /* ---------- 初始化主地图 ---------- */
 const map = L.map('map', {
-  center: [39.9087, 116.3975], // 默认北京天安门
-  zoom: 4,
+  center: [36.62, 101.78], // 默认西宁（青海省会）
+  zoom: 7,
   zoomControl: false,
   attributionControl: false,
   preferCanvas: true,
+  maxZoom: 19,          // 支持放大到19级（卫星图清晰可见）
+  minZoom: 2,
   maxBounds: [[-90, -180], [90, 180]],
   maxBoundsViscosity: 1.0,
-  worldCopyJump: false
+  worldCopyJump: false,
+  zoomSnap: 0.5,        // 支持半级缩放，更平滑
+  wheelPxPerZoomLevel: 60  // 滚轮灵敏度
 });
 let tileLayer = buildTileLayer(currentSourceKey).addTo(map);
 offlineLandMain.addTo(map); // 离线陆地底图
@@ -189,6 +221,7 @@ function pad(n, d = 6) { return n.toFixed(d); }
 map.on('mousemove', e => {
   $('st-lng').textContent = pad(e.latlng.lng);
   $('st-lat').textContent = pad(e.latlng.lat);
+  $('st-alt').textContent = elevationEstimate(e.latlng.lat, e.latlng.lng) + ' m (估算)';
 });
 map.on('zoomend moveend', () => {
   const z = map.getZoom();
@@ -200,16 +233,64 @@ map.on('zoomend moveend', () => {
   eagleRect.setBounds(map.getBounds().pad(-0.5));
 });
 
-/* 海拔估算（纯离线：基于纬度带与确定性伪地形的近似值，仅供界面展示） */
+/* 海拔/高程查询：在线时调用 open-elevation API，离线时使用地形感知估算 */
+let elevationOnline = navigator.onLine;
+let elevationCache = new Map(); // 缓存 "lat,lng" -> elevation(m)
+const ELEV_CACHE_MAX = 2000;
+
 function updateAltitude(lat, lng) {
-  $('st-alt').textContent = elevationEstimate(lat, lng) + ' m (估算)';
+  // 先显示估算值，联网时异步查询真实值
+  const est = elevationEstimate(lat, lng);
+  $('st-alt').textContent = est + ' m (估算)';
+  if (elevationOnline) {
+    queryElevationOnline(lat, lng).then(h => {
+      if (h !== null) {
+        $('st-alt').textContent = h + ' m';
+      }
+    }).catch(() => {});
+  }
 }
+
+/* 在线高程查询（open-elevation API，免费无需key） */
+async function queryElevationOnline(lat, lng) {
+  const key = lat.toFixed(4) + ',' + lng.toFixed(4);
+  if (elevationCache.has(key)) return elevationCache.get(key);
+  try {
+    const url = `https://api.open-elevation.com/api/v1/lookup?locations=${lat.toFixed(6)},${lng.toFixed(6)}`;
+    const ctrl = new AbortController();
+    const tid = setTimeout(() => ctrl.abort(), 3000);
+    const resp = await fetch(url, { signal: ctrl.signal });
+    clearTimeout(tid);
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    const h = data && data.results && data.results[0] ? data.results[0].elevation : null;
+    if (h !== null) {
+      if (elevationCache.size >= ELEV_CACHE_MAX) {
+        // 删除最早的缓存项
+        elevationCache.delete(elevationCache.keys().next().value);
+      }
+      elevationCache.set(key, h);
+    }
+    return h;
+  } catch (e) {
+    elevationOnline = false; // 查询失败，后续使用离线估算
+    return null;
+  }
+}
+
+/* 离线高程估算：基于纬度带与确定性伪地形模型
+ * 针对中国西部/青藏高原区域优化（青海省平均海拔3000m+）
+ */
 function elevationEstimate(lat, lng) {
-  // 简化模型：高纬略高、赤道低，叠加确定性噪声模拟山地
-  const base = Math.max(0, (Math.abs(lat) - 20) * 12);
-  const n = Math.sin(lat * 0.7) * Math.cos(lng * 0.5) * 600
-          + Math.sin(lat * 0.13 + lng * 0.21) * 900;
-  const h = Math.round(base + n + 200);
+  // 青藏高原区域（北纬28-40, 东经78-105）海拔显著偏高
+  const isQinghaiTibet = (lat >= 28 && lat <= 40 && lng >= 78 && lng <= 105);
+  const plateauBase = isQinghaiTibet ? 3500 : Math.max(0, (Math.abs(lat) - 20) * 15);
+  // 多频率叠加模拟山地起伏
+  const n1 = Math.sin(lat * 0.7) * Math.cos(lng * 0.5) * 600;
+  const n2 = Math.sin(lat * 0.13 + lng * 0.21) * 900;
+  const n3 = Math.sin(lat * 2.1 + lng * 1.7) * 150;  // 高频细节
+  const n4 = Math.cos(lat * 0.05 - lng * 0.08) * 400; // 大范围趋势
+  const h = Math.round(plateauBase + n1 + n2 + n3 + n4 + 200);
   return Math.max(0, h);
 }
 
@@ -824,6 +905,7 @@ const MENUS = {
       { label:'坐标转换', act:()=>openCoordConvert() },
       { label:'本地瓦片目录', act:()=>openTileDirDialog() },
       { label:'叠加路网图层', act:()=>toggleRoadOverlay(!overlayRoadLayer || !map.hasLayer(overlayRoadLayer)) },
+      { label:'叠加地形阴影', act:()=>toggleTerrainOverlay(!(overlayTerrainLayer && map.hasLayer(overlayTerrainLayer))) },
       { label:'图层管理', act:()=>openLayerManager() },
       { sep:true },
       { label:'系统设置', act:()=>openSettings() },
@@ -871,7 +953,8 @@ const MENUS = {
         { label:'状态栏', act:()=>{ const s=document.getElementById('statusbar'); s.style.display = s.style.display==='none'?'flex':'none'; setTimeout(()=>map.invalidateSize(),50); } }
       ]},
       { label:'全屏', short:'F11', act:()=>toggleFullscreen() },
-      { label:'3D 模式', act:()=>enter3DMode() }
+      { label:'3D 模式', act:()=>enter3DMode() },
+      { label:'高程查询', act:()=>queryElevationAtCenter() }
     ]
   },
   help: {
@@ -963,6 +1046,7 @@ function openLayerManager(){
     <label style="margin:0;display:flex;gap:8px;align-items:center"><input type="checkbox" ${f.hidden?'':'checked'} onchange="lvFolder('${f.id}',this.checked)"/> ${f.type==='biglayer'?'▦':'📁'} ${f.name}</label>
     <span style="color:#8a96a3;font-size:11px">${f.type==='biglayer'?(f.count+' 点'):(f.children?f.children.length+' 个':'')}</span></div>`).join('');
   const roadOn = overlayRoadLayer && map.hasLayer(overlayRoadLayer);
+  const terrainOn = overlayTerrainLayer && map.hasLayer(overlayTerrainLayer);
   openModal('图层管理', `
     <div style="font-size:12px;color:#8a96a3;margin:4px 6px 6px">底图图层</div>
     <div style="display:flex;align-items:center;justify-content:space-between;padding:6px">
@@ -973,17 +1057,23 @@ function openLayerManager(){
       <label style="margin:0;display:flex;gap:8px;align-items:center"><input type="checkbox" id="lvRoad" ${roadOn?'checked':''} onchange="lvRoad(this.checked)"/> 叠加路网层 (tiles_road/)</label>
       <span style="color:#8a96a3;font-size:11px">透明叠加</span>
     </div>
+    <div style="display:flex;align-items:center;justify-content:space-between;padding:6px;border-top:1px solid #f5f5f5">
+      <label style="margin:0;display:flex;gap:8px;align-items:center"><input type="checkbox" id="lvTerrain" ${terrainOn?'checked':''} onchange="lvTerrain(this.checked)"/> 叠加地形阴影 (${terrainSourceKey})</label>
+      <span style="color:#8a96a3;font-size:11px">3D地形</span>
+    </div>
     <hr style="border:none;border-top:1px solid #eee">
     <div style="font-size:12px;color:#8a96a3;margin:6px">收藏夹 / 海量点图层</div>
     ${folderRows||'<div style="color:#8a96a3;padding:8px">暂无文件夹</div>'}
     <div class="cmap-tip" style="margin-top:10px">
       <b>使用提示</b>：在「地图切换」选择「本地卫星瓦片」加载卫星图，再勾选「叠加路网层」即可在卫星图上看到路网。<br>
-      卫星/路网瓦片需提前在有网设备用「下载」按钮下载（预设含青海省范围，支持19级）。
+      勾选「叠加地形阴影」可查看地形起伏，配合「视图→3D模式」获得立体地形效果。<br>
+      卫星/路网/地形瓦片需提前在有网设备用「下载」按钮下载（预设含青海省范围，支持19级）。
     </div>
   `, [{text:'关闭',onclick:closeModal,primary:true}]);
   window.lvLand=on=>{ if(on&&!map.hasLayer(offlineLandMain)) offlineLandMain.addTo(map); if(!on&&map.hasLayer(offlineLandMain)) map.removeLayer(offlineLandMain); };
   window.lvGrid=on=>{ if(on){ syncGridForced(); } else { if(map.hasLayer(offlineGridMain)) map.removeLayer(offlineGridMain); } };
   window.lvRoad=on=>{ toggleRoadOverlay(on); };
+  window.lvTerrain=on=>{ toggleTerrainOverlay(on); };
   window.lvFolder=(id,on)=>{ const f=favStore.find(x=>x.id==id); if(!f) return; f.hidden=!on; applyVisibility(); renderFav(); };
 }
 function syncGridForced(){ if(!map.hasLayer(offlineGridMain)) offlineGridMain.addTo(map); }
@@ -1346,23 +1436,180 @@ function doLocate(){
   }, { enableHighAccuracy:true, timeout:10000, maximumAge:0 });
 }
 
-/* 3D 模式（网页版：开启立体倾斜 + 示意） */
-let is3D=false;
+/* 3D 模式：立体倾斜 + 地形阴影叠加 + 可调角度 + 高程信息 */
+let is3D = false;
+let terrainOverlayIn3D = false; // 3D模式启动前地形叠加状态
+let d3TiltAngle = 45; // 默认倾斜角度
+let d3Panel = null;   // 3D控制面板
+
 function enter3DMode(){
-  is3D=!is3D;
+  is3D = !is3D;
   if(is3D){
-    map.setZoom(Math.max(map.getZoom(),10));
-    $('map').style.perspective='900px';
-    $('map').style.transition='transform .5s';
-    $('map').style.transform='rotateX(38deg) scale(1.08)';
-    $('map').style.transformOrigin='center 70%';
-    showTip('已开启 3D 立体视角（网页版模拟）。菜单「视图→关闭3D」或再次点此退出。');
-    if(currentSourceKey==='offline'){ // 提示可叠加卫星+地形获得更真实效果
-      alert('提示：3D 视角下建议叠加卫星影像获得更真实的立体感。\n在「地图切换」选择 Esri/天地图 卫星（需联网），或在离线电脑使用本地瓦片目录。');
+    map.setZoom(Math.max(map.getZoom(), 10));
+    // 记录地形叠加状态，3D模式下自动开启地形叠加
+    terrainOverlayIn3D = (overlayTerrainLayer && map.hasLayer(overlayTerrainLayer));
+    if (!terrainOverlayIn3D) toggleTerrainOverlay(true);
+    // 应用CSS 3D变换
+    apply3DTransform();
+    // 创建3D控制面板
+    create3DPanel();
+    showTip('已开启 3D 立体视角。可拖动滑块调节倾斜角度，地形阴影已自动叠加。再次点此或菜单「视图→关闭3D」退出。');
+    if(currentSourceKey === 'offline' || currentSourceKey === 'local_tiles'){
+      // 离线矢量底图3D效果有限，提示用户
+      console.log('[3D] 提示：3D视角下建议使用卫星影像底图获得更真实效果');
     }
   } else {
-    $('map').style.transform=''; $('map').style.perspective='';
-    hideTip();
+    exit3DMode();
+  }
+}
+
+function apply3DTransform(){
+  const mapEl = $('map');
+  mapEl.style.perspective = '1200px';
+  mapEl.style.transition = 'transform .5s ease';
+  mapEl.style.transform = `rotateX(${d3TiltAngle}deg) scale(1.06)`;
+  mapEl.style.transformOrigin = 'center 75%';
+  // 确保瓦片层和canvas层在3D变换下仍可交互
+  const panes = mapEl.querySelectorAll('.leaflet-pane');
+  panes.forEach(p => { p.style.transformStyle = 'preserve-3d'; });
+}
+
+function exit3DMode(){
+  is3D = false;
+  const mapEl = $('map');
+  mapEl.style.transform = '';
+  mapEl.style.perspective = '';
+  mapEl.style.transition = '';
+  // 恢复3D前的地形叠加状态
+  if (!terrainOverlayIn3D) toggleTerrainOverlay(false);
+  // 移除3D控制面板
+  if (d3Panel) { d3Panel.remove(); d3Panel = null; }
+  hideTip();
+}
+
+/* 3D控制面板：倾斜角度滑块 + 地形叠加开关 + 高程查询 */
+function create3DPanel(){
+  if (d3Panel) d3Panel.remove();
+  d3Panel = document.createElement('div');
+  d3Panel.id = 'd3-panel';
+  d3Panel.style.cssText = `
+    position:fixed; top:70px; right:16px; z-index:1500;
+    background:rgba(255,255,255,.82); backdrop-filter:blur(20px); -webkit-backdrop-filter:blur(20px);
+    border-radius:16px; padding:16px 18px; box-shadow:0 8px 32px rgba(0,0,0,.12);
+    font-size:13px; min-width:240px; border:1px solid rgba(255,255,255,.6);
+  `;
+  const terrainOn = overlayTerrainLayer && map.hasLayer(overlayTerrainLayer);
+  d3Panel.innerHTML = `
+    <div style="font-weight:700;color:#1c1c1e;margin-bottom:10px;display:flex;align-items:center;gap:6px">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#0A59F7" stroke-width="2"><path d="M3 18 L9 10 L14 15 L21 6"/><path d="M3 22 L21 22" stroke-width="1"/></svg>
+      3D 地形视角
+    </div>
+    <div style="margin-bottom:12px">
+      <label style="color:#8a96a3;font-size:11px;display:block;margin-bottom:4px">倾斜角度: <span id="d3-angle-val">${d3TiltAngle}°</span></label>
+      <input type="range" id="d3-angle" min="0" max="65" value="${d3TiltAngle}" step="1"
+        style="width:100%;height:4px;border-radius:2px;background:#e0e0e0;appearance:none;-webkit-appearance:none;outline:none" />
+    </div>
+    <div style="margin-bottom:10px">
+      <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
+        <input type="checkbox" id="d3-terrain" ${terrainOn?'checked':''} style="accent-color:#0A59F7" />
+        <span style="color:#1c1c1e">地形阴影叠加</span>
+      </label>
+    </div>
+    <div style="margin-bottom:10px">
+      <label style="color:#8a96a3;font-size:11px;display:block;margin-bottom:4px">地形透明度: <span id="d3-opacity-val">45%</span></label>
+      <input type="range" id="d3-opacity" min="0" max="80" value="45" step="5"
+        style="width:100%;height:4px;border-radius:2px;background:#e0e0e0;appearance:none;-webkit-appearance:none;outline:none" />
+    </div>
+    <button id="d3-elev" style="width:100%;padding:8px;border-radius:10px;border:none;background:#0A59F7;color:#fff;font-size:12px;cursor:pointer;font-weight:600;margin-bottom:8px">
+      查询当前位置高程
+    </button>
+    <div id="d3-elev-result" style="font-size:11px;color:#8a96a3;text-align:center;min-height:16px"></div>
+    <div style="margin-top:8px;padding-top:8px;border-top:1px solid rgba(0,0,0,.06);font-size:10px;color:#aeaeb2;line-height:1.5">
+      3D模式下所有绘制/测距/光缆操作正常可用。倾斜越大地形立体感越强。
+    </div>
+  `;
+  document.body.appendChild(d3Panel);
+
+  // 倾斜角度滑块
+  const angleSlider = document.getElementById('d3-angle');
+  angleSlider.oninput = (e) => {
+    d3TiltAngle = parseInt(e.target.value);
+    document.getElementById('d3-angle-val').textContent = d3TiltAngle + '°';
+    apply3DTransform();
+  };
+  // 自定义滑块样式（thumb）
+  const styleId = 'd3-slider-style';
+  if (!document.getElementById(styleId)) {
+    const st = document.createElement('style');
+    st.id = styleId;
+    st.textContent = `#d3-panel input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:16px;height:16px;border-radius:50%;background:#0A59F7;cursor:pointer;box-shadow:0 2px 6px rgba(10,89,247,.4)}`;
+    document.head.appendChild(st);
+  }
+
+  // 地形叠加开关
+  document.getElementById('d3-terrain').onchange = (e) => {
+    toggleTerrainOverlay(e.target.checked);
+  };
+
+  // 地形透明度
+  document.getElementById('d3-opacity').oninput = (e) => {
+    const v = parseInt(e.target.value);
+    document.getElementById('d3-opacity-val').textContent = v + '%';
+    if (overlayTerrainLayer) overlayTerrainLayer.setOpacity(v / 100);
+  };
+
+  // 高程查询按钮
+  document.getElementById('d3-elev').onclick = async () => {
+    const c = map.getCenter();
+    const resultEl = document.getElementById('d3-elev-result');
+    resultEl.textContent = '查询中...';
+    const est = elevationEstimate(c.lat, c.lng);
+    if (elevationOnline) {
+      const h = await queryElevationOnline(c.lat, c.lng);
+      if (h !== null) {
+        resultEl.innerHTML = `<b style="color:#0A59F7">${h} m</b> (在线数据)<br><span style="color:#aeaeb2">${c.lat.toFixed(4)}, ${c.lng.toFixed(4)}</span>`;
+        return;
+      }
+    }
+    resultEl.innerHTML = `<b style="color:#e63946">≈ ${est} m</b> (离线估算)<br><span style="color:#aeaeb2">${c.lat.toFixed(4)}, ${c.lng.toFixed(4)}</span>`;
+  };
+}
+
+/* 高程查询（从菜单入口）：弹窗显示当前地图中心点的高程 */
+async function queryElevationAtCenter(){
+  const c = map.getCenter();
+  const est = elevationEstimate(c.lat, c.lng);
+  let onlineInfo = '';
+  if (elevationOnline) {
+    onlineInfo = '<div id="qel-online" style="color:#8a96a3;font-size:12px;margin-top:4px">正在查询在线高程数据...</div>';
+  }
+  openModal('高程查询', `
+    <div style="font-size:13px;line-height:1.8">
+      <div style="color:#8a96a3;font-size:12px">查询位置（地图中心）</div>
+      <div style="font-weight:600;margin:4px 0">${c.lat.toFixed(6)}, ${c.lng.toFixed(6)}</div>
+      <div style="background:rgba(10,89,247,.05);padding:12px;border-radius:12px;margin-top:8px">
+        <div style="color:#8a96a3;font-size:11px">海拔高程</div>
+        <div id="qel-result" style="font-size:22px;font-weight:700;color:#0A59F7;margin-top:4px">≈ ${est} m <span style="font-size:12px;color:#aeaeb2;font-weight:400">(离线估算)</span></div>
+        ${onlineInfo}
+      </div>
+      <div style="color:#8a96a3;font-size:11px;margin-top:10px;line-height:1.6">
+        提示：联网时可获取精确高程数据（open-elevation API）；离线时使用地形模型估算，<br>
+        青藏高原区域已优化估算基准。在3D模式下可实时查看地形起伏。
+      </div>
+    </div>
+  `, [{text:'关闭', onclick:closeModal, primary:true}]);
+  if (elevationOnline) {
+    const h = await queryElevationOnline(c.lat, c.lng);
+    const el = document.getElementById('qel-online');
+    const res = document.getElementById('qel-result');
+    if (el) {
+      if (h !== null) {
+        el.innerHTML = '<span style="color:#34c759">✓ 在线数据已获取</span>';
+        if (res) res.innerHTML = `${h} m <span style="font-size:12px;color:#aeaeb2;font-weight:400">(在线数据)</span>`;
+      } else {
+        el.innerHTML = '<span style="color:#ff9500">在线查询失败，使用离线估算</span>';
+      }
+    }
   }
 }
 
@@ -1985,6 +2232,7 @@ document.querySelectorAll('.tbtn').forEach(b => {
   else if (t === 'polygon') b.onclick = () => setTool('polygon');
   else if (t === 'measure-len') b.onclick = () => setTool('measure-len');
   else if (t === 'measure-area') b.onclick = () => setTool('measure-area');
+  else if (t === '3d') b.onclick = () => enter3DMode();
 });
 // Esc 取消下载模式
 const _origKeyHandler = null;
@@ -2005,6 +2253,13 @@ $('st-zoom').textContent = initZoom;
 $('tb-zoom').textContent = initZoom;
 $('zLvl').textContent = initZoom;
 $('tb-mapname').textContent = MAP_SOURCES[currentSourceKey].name;
-// 鼠标移动更新海拔（节流）
+// 鼠标移动更新海拔（节流：在线查询频率控制）
 let altTimer=null;
-map.on('mousemove', e=>{ clearTimeout(altTimer); altTimer=setTimeout(()=>updateAltitude(e.latlng.lat,e.latlng.lng),400); });
+map.on('mousemove', e=>{ clearTimeout(altTimer); altTimer=setTimeout(()=>{
+  // 节流后的在线高程查询（状态栏已由基础mousemove实时更新估算值）
+  if (elevationOnline) {
+    queryElevationOnline(e.latlng.lat, e.latlng.lng).then(h => {
+      if (h !== null) $('st-alt').textContent = h + ' m';
+    }).catch(()=>{});
+  }
+},600); });
