@@ -323,12 +323,27 @@ const MAP_SOURCES = {
   local_tiles: {
     name: '本地瓦片目录 (tiles/)',
     type: 'localtiles', dir: 'tiles',
-    maxZoom: 18
+    maxZoom: 19
+  },
+  local_sat: {
+    name: '本地卫星瓦片 (tiles_sat/)',
+    type: 'localtiles', dir: 'tiles_sat',
+    maxZoom: 19
+  },
+  local_road: {
+    name: '本地路网瓦片 (tiles_road/)',
+    type: 'localtiles', dir: 'tiles_road',
+    maxZoom: 19
   },
   esri_sat: {
-    name: 'Esri 卫星影像 (需联网)',
+    name: 'Esri 卫星影像 (需联网·19级)',
     url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-    maxZoom: 18, sub: 'Esri'
+    maxZoom: 19, sub: 'Esri'
+  },
+  gaode_road: {
+    name: '高德路网 (需联网·19级)',
+    url: 'https://webrd0{sub}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}',
+    maxZoom: 19, sub: '1234'
   },
   osm: {
     name: 'OpenStreetMap 街道 (需联网)',
@@ -346,6 +361,34 @@ let currentSourceKey = 'offline';
 // 自定义地图（提前声明，供菜单构建时引用，避免 TDZ）
 var customMaps = [];
 var customLayer = null;
+
+/* 预设下载区域（一键框选） */
+const PRESET_REGIONS = {
+  qinghai: { name:'青海省', bounds:[[31.5,89.5],[39.2,103.1]] },
+  xining:  { name:'西宁市区', bounds:[[36.4,101.6],[36.7,102.0]] },
+  haidong: { name:'海东市', bounds:[[35.5,101.8],[37.0,103.1]] },
+  haixi:   { name:'海西州', bounds:[[35.2,90.5],[39.2,99.0]] },
+  guoluo:  { name:'果洛州', bounds:[[32.4,96.5],[37.5,101.5]] },
+  yushu:   { name:'玉树州', bounds:[[31.6,92.5],[36.5,98.5]] },
+  haibei:  { name:'海北州', bounds:[[36.2,98.5],[38.6,102.0]] },
+  hainan:  { name:'海南州', bounds:[[34.3,98.7],[37.6,102.0]] },
+  huangnan:{ name:'黄南州', bounds:[[34.3,100.8],[36.2,102.8]] }
+};
+
+/* 叠加路网图层（在卫星底图之上叠加路网透明层） */
+let overlayRoadLayer = null;
+function toggleRoadOverlay(on){
+  if(on){
+    if(!overlayRoadLayer){
+      overlayRoadLayer = buildTileLayer('local_road');
+    }
+    if(!map.hasLayer(overlayRoadLayer)) overlayRoadLayer.addTo(map);
+    showTip('已叠加路网图层（tiles_road/）。如未显示路网，请先下载路网瓦片到 tiles_road/ 目录。');
+    setTimeout(hideTip,3000);
+  } else {
+    if(overlayRoadLayer && map.hasLayer(overlayRoadLayer)) map.removeLayer(overlayRoadLayer);
+  }
+}
 
 // 大陆简化多边形，用于离线矢量底图 (每个数组是闭合的 [lng,lat] 列表)
 const LAND_POLYS = [
@@ -1089,6 +1132,7 @@ const MENUS = {
       { sep:true },
       { label:'坐标转换', act:()=>openCoordConvert() },
       { label:'本地瓦片目录', act:()=>openTileDirDialog() },
+      { label:'叠加路网图层', act:()=>toggleRoadOverlay(!overlayRoadLayer || !map.hasLayer(overlayRoadLayer)) },
       { label:'图层管理', act:()=>openLayerManager() },
       { sep:true },
       { label:'系统设置', act:()=>openSettings() },
@@ -1225,19 +1269,30 @@ function toggleFullscreen(){ if(!document.fullscreenElement) document.documentEl
 /* 图层管理面板（复刻奥维"图层"窗口） */
 function openLayerManager(){
   const folderRows = favStore.map(f=>`<div style="display:flex;align-items:center;justify-content:space-between;padding:8px 6px;border-bottom:1px solid #f3f3f3">
-    <label style="margin:0;display:flex;gap:8px;align-items:center"><input type="checkbox" ${f.hidden?'':'checked'} onchange="lvFolder('${f.id}',this.checked)"/> 📁 ${f.name}</label>
-    <span style="color:#8a96a3;font-size:11px">${f.children?f.children.length:0} 个</span></div>`).join('');
+    <label style="margin:0;display:flex;gap:8px;align-items:center"><input type="checkbox" ${f.hidden?'':'checked'} onchange="lvFolder('${f.id}',this.checked)"/> ${f.type==='biglayer'?'▦':'📁'} ${f.name}</label>
+    <span style="color:#8a96a3;font-size:11px">${f.type==='biglayer'?(f.count+' 点'):(f.children?f.children.length+' 个':'')}</span></div>`).join('');
+  const roadOn = overlayRoadLayer && map.hasLayer(overlayRoadLayer);
   openModal('图层管理', `
-    <div style="display:flex;align-items:center;justify-content:space-between;padding:8px 6px">
+    <div style="font-size:12px;color:#8a96a3;margin:4px 6px 6px">底图图层</div>
+    <div style="display:flex;align-items:center;justify-content:space-between;padding:6px">
       <label style="margin:0;display:flex;gap:8px;align-items:center"><input type="checkbox" id="lvLand" ${map.hasLayer(offlineLandMain)?'checked':''} onchange="lvLand(this.checked)"/> 陆地底图</label>
       <label style="margin:0;display:flex;gap:8px;align-items:center"><input type="checkbox" id="lvGrid" ${map.hasLayer(offlineGridMain)?'checked':''} onchange="lvGrid(this.checked)"/> 经纬网格</label>
     </div>
+    <div style="display:flex;align-items:center;justify-content:space-between;padding:6px;border-top:1px solid #f5f5f5">
+      <label style="margin:0;display:flex;gap:8px;align-items:center"><input type="checkbox" id="lvRoad" ${roadOn?'checked':''} onchange="lvRoad(this.checked)"/> 叠加路网层 (tiles_road/)</label>
+      <span style="color:#8a96a3;font-size:11px">透明叠加</span>
+    </div>
     <hr style="border:none;border-top:1px solid #eee">
-    <div style="font-size:12px;color:#8a96a3;margin:6px">收藏夹图层（文件夹）</div>
+    <div style="font-size:12px;color:#8a96a3;margin:6px">收藏夹 / 海量点图层</div>
     ${folderRows||'<div style="color:#8a96a3;padding:8px">暂无文件夹</div>'}
+    <div class="cmap-tip" style="margin-top:10px">
+      <b>使用提示</b>：在「地图切换」选择「本地卫星瓦片」加载卫星图，再勾选「叠加路网层」即可在卫星图上看到路网。<br>
+      卫星/路网瓦片需提前在有网设备用「下载」按钮下载（预设含青海省范围，支持19级）。
+    </div>
   `, [{text:'关闭',onclick:closeModal,primary:true}]);
   window.lvLand=on=>{ if(on&&!map.hasLayer(offlineLandMain)) offlineLandMain.addTo(map); if(!on&&map.hasLayer(offlineLandMain)) map.removeLayer(offlineLandMain); };
   window.lvGrid=on=>{ if(on){ syncGridForced(); } else { if(map.hasLayer(offlineGridMain)) map.removeLayer(offlineGridMain); } };
+  window.lvRoad=on=>{ toggleRoadOverlay(on); };
   window.lvFolder=(id,on)=>{ const f=favStore.find(x=>x.id==id); if(!f) return; f.hidden=!on; applyVisibility(); renderFav(); };
 }
 function syncGridForced(){ if(!map.hasLayer(offlineGridMain)) offlineGridMain.addTo(map); }
@@ -2056,42 +2111,91 @@ function onTileDlMouseUp(e) {
 map.on('mousedown', onTileDlMouseDown);
 
 function openTileDlDialog(bounds) {
+  // 预估瓦片数
+  function lon2tile(lon, z) { return Math.floor((lon + 180) / 360 * Math.pow(2, z)); }
+  function lat2tile(lat, z) { const r = lat * Math.PI / 180; return Math.floor((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * Math.pow(2, z)); }
+  function estimate(zmin, zmax){
+    let total=0;
+    for(let z=zmin;z<=zmax;z++){
+      const xs=[lon2tile(bounds.getWest(),z),lon2tile(bounds.getEast(),z)].sort((a,b)=>a-b);
+      const ys=[lat2tile(bounds.getNorth(),z),lat2tile(bounds.getSouth(),z)].sort((a,b)=>a-b);
+      total += (xs[1]-xs[0]+1)*(ys[1]-ys[0]+1);
+    }
+    return total;
+  }
   openModal('下载区域瓦片', `
     <p style="color:var(--hw-sub);font-size:12px;line-height:1.6">
       已框选区域：${bounds.getSouth().toFixed(3)}~${bounds.getNorth().toFixed(3)} (纬度)，
-      ${bounds.getWest().toFixed(3)}~${bounds.getEast().toFixed(3)} (经度)。<br>
-      下载当前 URL 模板对应的瓦片，打包为 zip，拷到离线电脑解压到 <code>tiles/</code> 目录即可。
+      ${bounds.getWest().toFixed(3)}~${bounds.getEast().toFixed(3)} (经度)。
     </p>
-    <label>瓦片 URL 模板（支持 {z}/{x}/{y} 或 {q} 四叉树）</label>
+    <label>预设区域（自动调整框选范围）</label>
+    <div class="cmap-preset">
+      <div class="p" onclick="dlPreset('qinghai')">青海省</div>
+      <div class="p" onclick="dlPreset('xining')">西宁市区</div>
+      <div class="p" onclick="dlPreset('haixi')">海西州</div>
+      <div class="p" onclick="dlPreset('yushu')">玉树州</div>
+    </div>
+    <label>瓦片类型 / URL 模板</label>
     <input id="tdUrl" placeholder="https://域名/{z}/{x}/{y}.png" />
     <div class="cmap-preset">
-      <div class="p" onclick="document.getElementById('tdUrl').value='https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';">Esri 卫星</div>
-      <div class="p" onclick="document.getElementById('tdUrl').value='https://t0.tianditu.gov.cn/img_w/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=img&STYLE=default&TILEMATRIXSET=w&FORMAT=tiles&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&tk=';">天地图(需key)</div>
+      <div class="p" onclick="dlSetUrl('sat')">卫星(Esri 19级)</div>
+      <div class="p" onclick="dlSetUrl('gaode')">路网(高德 19级)</div>
+      <div class="p" onclick="dlSetUrl('tianditu')">卫星(天地图)</div>
+      <div class="p" onclick="dlSetUrl('osm')">路网(OSM)</div>
     </div>
     <div class="row">
-      <div><label>最小级别</label><input id="tdZmin" type="number" value="10" min="1" max="22" /></div>
-      <div><label>最大级别</label><input id="tdZmax" type="number" value="16" min="1" max="22" /></div>
+      <div><label>最小级别</label><input id="tdZmin" type="number" value="5" min="1" max="22" /></div>
+      <div><label>最大级别</label><input id="tdZmax" type="number" value="19" min="1" max="22" /></div>
     </div>
+    <label>下载到目录名（zip 内文件夹，如 tiles_sat / tiles_road）</label>
+    <input id="tdDir" value="tiles_sat" placeholder="tiles_sat" />
     <label>并发数（越大越快，过大会被封）</label>
     <input id="tdConc" type="number" value="8" min="1" max="32" />
-    <div class="cmap-tip">提示：级别范围越大、区域越广，瓦片数量指数级增长。建议先下小区域测试。</div>
+    <div id="tdEst" class="cmap-tip">点「预估」计算瓦片数量与占用空间。</div>
   `, [
+    { text:'预估', onclick:()=>{
+      const zmin=Math.max(1,parseInt($('tdZmin').value)||5), zmax=Math.min(22,parseInt($('tdZmax').value)||19);
+      const n=estimate(zmin,zmax);
+      const mb=(n*20/1024).toFixed(1);
+      $('tdEst').innerHTML = `级别 ${zmin}~${zmax}：共 <b style="color:${n>50000?'#c0392b':'#0A59F7'}">${n.toLocaleString()}</b> 张瓦片，估算 <b>~${mb} MB</b>${n>50000?'<br><span style="color:#c0392b">⚠ 数量过大，建议缩小范围或降低级别！</span>':''}`;
+    }},
     { text:'取消', onclick: () => { closeModal(); setTileDlMode(false); } },
     { text:'开始下载', primary: true, onclick: () => {
       const url = $('tdUrl').value.trim();
-      const zmin = Math.max(1, parseInt($('tdZmin').value) || 10);
-      const zmax = Math.min(22, parseInt($('tdZmax').value) || 16);
+      const zmin = Math.max(1, parseInt($('tdZmin').value) || 5);
+      const zmax = Math.min(22, parseInt($('tdZmax').value) || 19);
       const conc = Math.max(1, Math.min(32, parseInt($('tdConc').value) || 8));
+      const dir  = $('tdDir').value.trim() || 'tiles';
       if (!url) { alert('请输入瓦片 URL 模板'); return; }
+      const n = estimate(zmin, zmax);
+      if (n > 100000 && !confirm(`即将下载 ${n.toLocaleString()} 张瓦片（约 ${(n*20/1024).toFixed(0)} MB），可能耗时很长且占用大量空间。\n\n确认继续？`)) return;
       closeModal();
-      runTileDownload(bounds, url, zmin, zmax, conc);
+      runTileDownload(bounds, url, zmin, zmax, conc, dir);
     }}
   ]);
+  window.dlSetUrl=type=>{
+    const urls={
+      sat:'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+      gaode:'https://webrd0{sub}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}',
+      tianditu:'https://t0.tianditu.gov.cn/img_w/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=img&STYLE=default&TILEMATRIXSET=w&FORMAT=tiles&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&tk=',
+      osm:'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png'
+    };
+    $('tdUrl').value = urls[type]||'';
+    $('tdDir').value = (type==='sat'||type==='tianditu')?'tiles_sat':(type==='gaode'||type==='osm')?'tiles_road':'tiles';
+  };
+  window.dlPreset=key=>{
+    const r=PRESET_REGIONS[key]; if(!r) return;
+    bounds = L.latLngBounds(r.bounds[0], r.bounds[1]);
+    if(tileDlRect){ map.removeLayer(tileDlRect); }
+    tileDlRect = L.rectangle(bounds, { color:'#0A59F7', weight:2, dashArray:'5,4', fillOpacity:0.1 }).addTo(map);
+    closeModal(); openTileDlDialog(bounds);
+  };
 }
 
-async function runTileDownload(bounds, urlTpl, zmin, zmax, conc) {
+async function runTileDownload(bounds, urlTpl, zmin, zmax, conc, dir) {
   if (typeof JSZip === 'undefined') { alert('JSZip 未加载，无法打包。请使用单文件版或联网加载 JSZip。'); setTileDlMode(false); return; }
   setTileDlMode(false);
+  dir = dir || 'tiles';
   // 进度弹窗
   openModal('正在下载瓦片', `
     <div style="font-size:13px;color:var(--hw-sub)">准备中…</div>
@@ -2104,6 +2208,7 @@ async function runTileDownload(bounds, urlTpl, zmin, zmax, conc) {
   ]);
 
   const zip = new JSZip();
+  const root = zip.folder(dir);
   const quad = /\{q\}/i.test(urlTpl);
   let done = 0, fail = 0, total = 0;
 
@@ -2146,7 +2251,7 @@ async function runTileDownload(bounds, urlTpl, zmin, zmax, conc) {
         const resp = await fetch(u, { mode: 'cors' });
         if (!resp.ok) throw new Error('HTTP ' + resp.status);
         const buf = await resp.arrayBuffer();
-        zip.file(`${t.z}/${t.x}/${t.y}.png`, buf);
+        root.file(`${t.z}/${t.x}/${t.y}.png`, buf);
         done++;
       } catch (e) { fail++; }
       const prog = done + fail;
@@ -2166,10 +2271,10 @@ async function runTileDownload(bounds, urlTpl, zmin, zmax, conc) {
   const blob = await zip.generateAsync({ type: 'blob' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = `tiles-z${zmin}-${zmax}.zip`;
+  a.download = `${dir}-z${zmin}-${zmax}.zip`;
   a.click();
   setTimeout(() => {
-    alert(`下载完成：成功 ${done} 张，失败 ${fail} 张。\n\n已生成 tiles-z${zmin}-${zmax}.zip。\n解压后，把里面的 tiles/ 目录与软件放在一起，再在「地图切换」选择「本地瓦片目录」即可离线查看。`);
+    alert(`下载完成：成功 ${done} 张，失败 ${fail} 张。\n\n已生成 ${dir}-z${zmin}-${zmax}.zip。\n解压后把里面的 ${dir}/ 目录放到软件旁边。\n- 卫星瓦片放 tiles_sat/，路网瓦片放 tiles_road/\n- 在「地图切换」选择对应本地瓦片层即可离线查看\n- 菜单「系统→叠加路网」可在卫星图上叠加路网`);
     closeModal();
   }, 500);
 }
