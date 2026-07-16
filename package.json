@@ -1,0 +1,21 @@
+{
+  "name": "ovital-map-offline",
+  "version": "1.0.0",
+  "description": "奥维互动地图 PC 端离线复刻版（纯离线桌面软件）",
+  "main": "main.js",
+  "author": "OvitalMap Replica",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "pack": "electron-builder --dir",
+    "dist:win": "electron-builder --win --config electron-builder.config.js"
+  },
+  "dependencies": {
+    "adm-zip": "^0.5.10",
+    "puppeteer-core": "^22.15.0"
+  },
+  "devDependencies": {
+    "electron": "^31.0.0",
+    "electron-builder": "^24.13.3"
+  }
+}

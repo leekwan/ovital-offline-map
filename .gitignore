@@ -1,0 +1,15 @@
+node_modules/
+dist/win-unpacked/
+release/
+*.log
+test-screenshot.png
+perf-shot.png
+preview-final.png
+screenshot.png
+test-run.js
+test-perf.js
+test-single.js
+shot.js
+dist/*.exe
+dist/*.zip
+dist/builder-debug.yml

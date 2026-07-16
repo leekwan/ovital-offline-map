@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>奥维离线地图 · 鸿蒙版</title>
+<style>
+:root{
+  --hw-bg:#f2f4f7;
+  --hw-card:rgba(255,255,255,0.72);
+  --hw-card-solid:#ffffff;
+  --hw-blue:#0A59F7;
+  --hw-blue-soft:#e8f0ff;
+  --hw-text:#1c1c1e;
+  --hw-sub:#8a8a8e;
+  --hw-line:rgba(0,0,0,0.08);
+  --hw-shadow:0 8px 30px rgba(0,0,0,0.12);
+  --hw-radius:20px;
+  --hw-radius-sm:14px;
+  --hw-accent:#34c759;
+}
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent;}
+html,body{height:100%;font-family:"HarmonyOS Sans SC","PingFang SC","Microsoft YaHei",-apple-system,"Segoe UI",sans-serif;
+  font-size:13px;color:var(--hw-text);overflow:hidden;background:var(--hw-bg);}
+#app{display:flex;flex-direction:column;height:100vh;height:100dvh;}
+
+/* 标题栏 */
+#titlebar{height:52px;display:flex;align-items:center;padding:0 16px;gap:12px;
+  background:var(--hw-card);backdrop-filter:blur(30px) saturate(180%);-webkit-backdrop-filter:blur(30px) saturate(180%);
+  border-bottom:0.5px solid var(--hw-line);position:relative;z-index:50;flex:none;}
+.brand{display:flex;align-items:center;gap:10px;}
+.brand .logo{width:30px;height:30px;border-radius:9px;background:linear-gradient(135deg,#0A59F7,#144ee0);
+  display:flex;align-items:center;justify-content:center;color:#fff;font-style:italic;font-weight:700;font-size:16px;
+  box-shadow:0 3px 10px rgba(10,89,247,.4);}
+.brand .title{font-size:16px;font-weight:600;letter-spacing:.3px;}
+.brand .vip{margin-left:2px;font-size:11px;color:#c8861a;background:#fff3d6;padding:1px 7px;border-radius:20px;font-weight:600;}
+.tb-meta{flex:1;display:flex;gap:16px;color:var(--hw-sub);font-size:12px;overflow:hidden;}
+.tb-meta b{color:var(--hw-blue);font-weight:600;}
+.tb-right{display:flex;gap:8px;}
+.tb-chip{font-size:11px;color:var(--hw-accent);background:rgba(52,199,89,.12);padding:3px 10px;border-radius:20px;font-weight:600;
+  display:flex;align-items:center;gap:5px;}
+.tb-chip::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--hw-accent);}
+.tb-dotbtn{width:30px;height:30px;border-radius:50%;background:rgba(0,0,0,.04);display:flex;align-items:center;justify-content:center;font-size:14px;color:var(--hw-sub);}
+
+/* 菜单栏 */
+#menubar{height:44px;display:flex;align-items:center;padding:0 8px;gap:2px;
+  background:var(--hw-card);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);
+  border-bottom:0.5px solid var(--hw-line);position:relative;z-index:40;flex:none;overflow-x:auto;}
+.menu-item{padding:8px 14px;border-radius:12px;cursor:pointer;color:#3a3a3c;font-weight:500;white-space:nowrap;transition:.2s;}
+.menu-item:hover{background:rgba(10,89,247,.08);color:var(--hw-blue);}
+.menu-item.active{background:var(--hw-blue-soft);color:var(--hw-blue);}
+.dropdown{position:absolute;top:96px;background:var(--hw-card-solid);backdrop-filter:blur(40px);-webkit-backdrop-filter:blur(40px);
+  border:0.5px solid var(--hw-line);border-radius:var(--hw-radius-sm);box-shadow:var(--hw-shadow);min-width:200px;z-index:5000;
+  padding:6px;display:none;animation:pop .18s cubic-bezier(.2,.9,.3,1.2);}
+@keyframes pop{from{opacity:0;transform:translateY(-8px) scale(.96);}to{opacity:1;transform:none;}}
+.dropdown.show{display:block;}
+.dropdown .di{padding:9px 12px;border-radius:9px;cursor:pointer;color:var(--hw-text);font-size:13px;display:flex;justify-content:space-between;align-items:center;}
+.dropdown .di:hover{background:var(--hw-blue);color:#fff;}
+.dropdown .di .short{color:var(--hw-sub);font-size:11px;}
+.dropdown .di:hover .short{color:rgba(255,255,255,.7);}
+.dropdown .sep{height:0.5px;background:var(--hw-line);margin:5px 4px;}
+
+/* 工具栏 */
+#toolbar{height:60px;display:flex;align-items:center;padding:0 10px;gap:6px;flex:none;
+  background:var(--hw-card);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);
+  border-bottom:0.5px solid var(--hw-line);position:relative;z-index:30;}
+.tbtn{width:46px;height:46px;border-radius:14px;background:rgba(255,255,255,.6);
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;cursor:pointer;
+  color:#3a3a3c;border:0.5px solid var(--hw-line);transition:transform .12s,background .2s;position:relative;}
+.tbtn:hover{background:#fff;transform:translateY(-2px);}
+.tbtn:active{transform:scale(.94);}
+.tbtn.active{background:var(--hw-blue);color:#fff;box-shadow:0 4px 14px rgba(10,89,247,.4);}
+.tbtn svg{width:20px;height:20px;}
+.tbtn .lbl{font-size:9px;transform:scale(.92);}
+.tsep{width:0.5px;height:34px;background:var(--hw-line);margin:0 4px;}
+.search-box{margin-left:auto;display:flex;align-items:center;background:rgba(255,255,255,.85);border:0.5px solid var(--hw-line);
+  border-radius:14px;height:40px;padding:0 12px;gap:6px;width:300px;backdrop-filter:blur(10px);}
+.search-box input{border:none;outline:none;flex:1;background:transparent;font-size:13px;}
+.search-box .sbtn{cursor:pointer;color:var(--hw-blue);}
+.tbtn .ttip{position:absolute;top:54px;left:50%;transform:translateX(-50%);background:rgba(28,28,30,.92);color:#fff;
+  padding:5px 10px;border-radius:10px;font-size:11px;white-space:nowrap;opacity:0;pointer-events:none;transition:opacity .15s;z-index:60;}
+.tbtn:hover .ttip{opacity:1;}
+
+/* 主体 */
+#main{flex:1;display:flex;min-height:0;position:relative;}
+#dock{width:248px;background:var(--hw-card);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);
+  border-right:0.5px solid var(--hw-line);display:flex;flex-direction:column;flex:none;z-index:20;}
+#dock-head{height:48px;display:flex;align-items:center;padding:0 8px;border-bottom:0.5px solid var(--hw-line);}
+.dock-tab{flex:1;height:34px;display:flex;align-items:center;justify-content:center;border-radius:11px;cursor:pointer;
+  color:var(--hw-sub);font-weight:500;font-size:12px;}
+.dock-tab.active{background:var(--hw-blue);color:#fff;box-shadow:0 3px 10px rgba(10,89,247,.3);}
+#dock-body{flex:1;overflow:auto;padding:8px;}
+.fav-item{display:flex;align-items:center;gap:8px;padding:10px 12px;border-radius:12px;cursor:pointer;margin-bottom:3px;
+  transition:background .15s;color:var(--hw-text);}
+.fav-item:hover{background:rgba(10,89,247,.07);}
+.fav-item.sel{background:var(--hw-blue-soft);}
+.fav-item .fi-ico{width:18px;height:18px;flex:none;display:flex;align-items:center;justify-content:center;color:var(--hw-blue);}
+.fav-item .fi-name{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;}
+.fav-item .fi-eye{color:var(--hw-sub);flex:none;font-size:13px;}
+.fav-group>.fi-name{font-weight:600;}
+#dock-foot{height:52px;border-top:0.5px solid var(--hw-line);display:flex;align-items:center;padding:0 10px;gap:10px;
+  background:var(--hw-card-solid);}
+.dock-foot-btn{flex:1;height:36px;border-radius:11px;background:rgba(10,89,247,.08);color:var(--hw-blue);
+  display:flex;align-items:center;justify-content:center;cursor:pointer;font-weight:600;font-size:12px;transition:.15s;}
+.dock-foot-btn:hover{background:var(--hw-blue);color:#fff;}
+
+/* 地图 */
+#mapwrap{flex:1;position:relative;min-width:0;border-radius:0;}
+#map{position:absolute;inset:0;background:#aadaff;}
+
+/* 缩放工具条 */
+#zoombar{position:absolute;right:16px;bottom:140px;z-index:800;display:flex;flex-direction:column;gap:2px;
+  background:var(--hw-card-solid);border:0.5px solid var(--hw-line);border-radius:18px;padding:5px;
+  box-shadow:var(--hw-shadow);backdrop-filter:blur(30px);}
+#zoombar .zb{width:38px;height:38px;border-radius:13px;display:flex;align-items:center;justify-content:center;
+  cursor:pointer;font-size:18px;color:#3a3a3c;transition:background .15s;}
+#zoombar .zb:hover{background:var(--hw-blue-soft);color:var(--hw-blue);}
+#zoombar .zb.lvl{font-size:12px;font-weight:700;color:var(--hw-blue);cursor:default;}
+#zoombar .zb.lvl:hover{background:transparent;}
+
+/* 鹰眼 */
+#eagle{position:absolute;right:16px;bottom:16px;width:200px;height:150px;z-index:700;border-radius:18px;overflow:hidden;
+  border:0.5px solid var(--hw-line);box-shadow:var(--hw-shadow);background:#cfe6ff;}
+#eagle .eg-h{height:30px;background:var(--hw-card-solid);border-bottom:0.5px solid var(--hw-line);
+  display:flex;align-items:center;padding:0 10px;justify-content:space-between;font-size:11px;color:var(--hw-sub);}
+#eagle .eg-body{position:absolute;top:30px;left:0;right:0;bottom:0;}
+#eagleMap{width:100%;height:100%;}
+#eagle .eg-toggle{position:absolute;left:-1px;top:8px;background:rgba(28,28,30,.8);color:#fff;font-size:10px;
+  padding:4px 7px;border-radius:0 8px 8px 0;cursor:pointer;backdrop-filter:blur(10px);}
+
+/* 提示条 / 绘制提示 */
+#tipbar{position:absolute;left:16px;top:16px;background:rgba(255,255,255,.9);border:0.5px solid var(--hw-line);
+  border-radius:14px;padding:8px 14px;font-size:12px;color:#3a3a3c;max-width:340px;display:none;z-index:850;
+  box-shadow:var(--hw-shadow);backdrop-filter:blur(20px);}
+#tipbar b{color:var(--hw-blue);}
+#drawhint{position:absolute;left:50%;top:16px;transform:translateX(-50%);background:var(--hw-blue);color:#fff;
+  padding:9px 18px;border-radius:14px;font-size:13px;z-index:860;display:none;box-shadow:0 6px 20px rgba(10,89,247,.4);
+  backdrop-filter:blur(20px);}
+#drawhint b{cursor:pointer;text-decoration:underline;}
+
+/* 状态栏 */
+#statusbar{height:44px;background:var(--hw-card);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);
+  border-top:0.5px solid var(--hw-line);display:flex;align-items:center;padding:0 14px;gap:20px;
+  font-size:12px;color:var(--hw-sub);flex:none;z-index:30;}
+#statusbar .st{display:flex;align-items:center;gap:5px;}
+#statusbar .st b{color:var(--hw-text);font-weight:600;font-family:"SF Mono",Consolas,monospace;font-size:11px;}
+#statusbar .grow{flex:1;}
+
+/* 地图弹窗 */
+.leaflet-popup-content-wrapper{border-radius:16px !important;box-shadow:var(--hw-shadow) !important;backdrop-filter:blur(20px);}
+.ov-popup .pp-name{font-weight:700;color:var(--hw-blue);margin-bottom:4px;font-size:14px;}
+.ov-popup .pp-meta{color:var(--hw-sub);font-size:11px;font-family:"SF Mono",Consolas,monospace;}
+
+/* 对话框 */
+.modal-mask{position:fixed;inset:0;background:rgba(0,0,0,.28);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);
+  z-index:9000;display:none;align-items:center;justify-content:center;padding:20px;}
+.modal-mask.show{display:flex;animation:fade .2s;}
+@keyframes fade{from{opacity:0;}to{opacity:1;}}
+.modal{background:var(--hw-card-solid);border:0.5px solid var(--hw-line);border-radius:var(--hw-radius);
+  box-shadow:var(--hw-shadow);width:min(420px,94vw);max-height:86vh;display:flex;flex-direction:column;animation:rise .25s cubic-bezier(.2,.9,.3,1.1);}
+@keyframes rise{from{opacity:0;transform:translateY(20px) scale(.97);}to{opacity:1;transform:none;}}
+.modal .m-h{padding:18px 20px 12px;font-weight:700;font-size:17px;color:var(--hw-text);}
+.modal .m-b{padding:6px 20px 14px;overflow:auto;}
+.modal .m-f{padding:12px 20px 18px;display:flex;gap:10px;justify-content:flex-end;}
+.modal label{display:block;margin:12px 0 5px;color:var(--hw-sub);font-size:12px;font-weight:500;}
+.modal input,.modal select,.modal textarea{width:100%;padding:11px 13px;border:0.5px solid var(--hw-line);border-radius:13px;
+  font-size:14px;font-family:inherit;background:rgba(0,0,0,.02);outline:none;transition:.15s;}
+.modal input:focus,.modal select:focus,.modal textarea:focus{border-color:var(--hw-blue);background:#fff;}
+.modal button{padding:11px 20px;border:0.5px solid var(--hw-line);border-radius:13px;background:#fff;cursor:pointer;
+  font-size:14px;font-weight:600;transition:.15s;color:var(--hw-text);}
+.modal button:active{transform:scale(.96);}
+.modal button.primary{background:var(--hw-blue);color:#fff;border-color:var(--hw-blue);box-shadow:0 4px 14px rgba(10,89,247,.35);}
+.modal .row{display:flex;gap:12px;}
+.modal .row>div{flex:1;}
+.swatch{width:26px;height:26px;border-radius:50%;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.2);cursor:pointer;flex:none;}
+.swatch.sel{outline:2px solid var(--hw-blue);outline-offset:2px;}
+
+/* 自定义地图面板 */
+.cmap-preset{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:6px;}
+.cmap-preset .p{padding:12px;border-radius:14px;border:0.5px solid var(--hw-line);cursor:pointer;text-align:center;font-size:13px;font-weight:600;transition:.15s;background:rgba(255,255,255,.5);}
+.cmap-preset .p:hover{border-color:var(--hw-blue);background:var(--hw-blue-soft);color:var(--hw-blue);}
+.cmap-tip{font-size:11px;color:var(--hw-sub);line-height:1.6;margin-top:10px;background:rgba(10,89,247,.05);padding:10px 12px;border-radius:12px;}
+
+@media (max-width:780px){
+  #dock{width:180px;}
+  .search-box{width:170px;}
+  .tb-meta{display:none;}
+}
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="titlebar">
+    <div class="brand"><span class="logo">O</span>
+      <div><span class="title">奥维离线地图</span> <span class="vip">VIP0</span></div>
+    </div>
+    <div class="tb-meta">
+      <span>地图：<b id="tb-mapname">离线地图</b></span>
+      <span>级别 <b id="tb-zoom">4</b></span>
+      <span id="tb-user">离线模式</span>
+    </div>
+    <div class="tb-right">
+      <div class="tb-chip">离线</div>
+      <div class="tb-dotbtn" title="最小化">–</div>
+      <div class="tb-dotbtn" title="最大化">▢</div>
+    </div>
+  </div>
+
+  <div id="menubar">
+    <div class="menu-item" data-menu="system">系统</div>
+    <div class="menu-item" data-menu="mapswitch">地图切换</div>
+    <div class="menu-item" data-menu="custommap">自定义地图</div>
+    <div class="menu-item" data-menu="operate">操作</div>
+    <div class="menu-item" data-menu="view">视图</div>
+    <div class="menu-item" data-menu="help">帮助</div>
+  </div>
+
+  <div id="toolbar">
+    <div class="tbtn" data-tool="label"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21s7-6.3 7-11a7 7 0 1 0-14 0c0 4.7 7 11 7 11z"/><circle cx="12" cy="10" r="2.5" fill="currentColor" stroke="none"/></svg><span class="lbl">标签</span><span class="ttip">添加标签 (Enter)</span></div>
+    <div class="tbtn" data-tool="track"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 18 L9 9 L13 14 L19 5"/><circle cx="4" cy="18" r="2" fill="currentColor" stroke="none"/><circle cx="19" cy="5" r="2" fill="currentColor" stroke="none"/></svg><span class="lbl">轨迹</span><span class="ttip">画线 / 轨迹</span></div>
+    <div class="tbtn" data-tool="polygon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 8 L12 4 L19 9 L16 18 L7 17 Z"/></svg><span class="lbl">图形</span><span class="ttip">画多边形 / 圆形</span></div>
+    <div class="tbtn" data-tool="cable"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 18 L20 6"/><circle cx="4" cy="18" r="2.4" fill="currentColor" stroke="none"/><circle cx="20" cy="6" r="2.4" fill="currentColor" stroke="none"/><path d="M7 15 L17 9" stroke-dasharray="2 2"/></svg><span class="lbl">光缆</span><span class="ttip">光缆模拟布放 / 测距</span></div>
+    <div class="tsep"></div>
+    <div class="tbtn" data-tool="measure-len"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 14 L14 3 L21 10 L10 21 Z"/><path d="M7 10 L10 7" stroke-width="1.2"/></svg><span class="lbl">测距</span><span class="ttip">测量距离 (Ctrl+L)</span></div>
+    <div class="tbtn" data-tool="measure-area"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19 L4 5 L20 5 L20 19 Z"/><path d="M4 14 H20 M10 5 V19" stroke-width="1"/></svg><span class="lbl">面积</span><span class="ttip">测量面积 (Ctrl+A)</span></div>
+    <div class="tsep"></div>
+    <div class="tbtn" data-tool="edit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20 H20"/><path d="M14 4 L20 10 L8 22 L3 22 L3 17 Z"/></svg><span class="lbl">编辑</span><span class="ttip">编辑模式</span></div>
+    <div class="tbtn" data-tool="del"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 7 H19 M9 7 V4 H15 V7 M6 7 L7 20 H17 L18 7"/></svg><span class="lbl">清空</span><span class="ttip">清除所有临时标记</span></div>
+    <div class="tsep"></div>
+    <div class="tbtn" data-tool="gps"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3 M12 19v3 M2 12h3 M19 12h3" stroke-width="2.5"/></svg><span class="lbl">定位</span><span class="ttip">定位 (回到中心 L)</span></div>
+    <div class="tbtn" data-tool="capture"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="6" width="18" height="14" rx="2"/><circle cx="12" cy="13" r="3.5"/><path d="M9 6 l1.5 -2 H13.5 L15 6" stroke-width="1.6"/></svg><span class="lbl">截图</span><span class="ttip">地图截图导出</span></div>
+    <div class="tbtn" data-tool="tile-dl"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3 V14"/><path d="M7 10 L12 15 L17 10"/><path d="M4 19 H20" stroke-width="1.6"/></svg><span class="lbl">下载</span><span class="ttip">下载区域瓦片(zip)</span></div>
+    <div class="tbtn" data-tool="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="6"/><path d="M16 16 L21 21"/></svg><span class="lbl">搜索</span><span class="ttip">经纬度 / 地名搜索</span></div>
+    <div class="search-box"><input id="searchInput" type="text" placeholder="搜索：经纬度 或 城市名" /><span class="sbtn" id="searchGo">🔍</span></div>
+  </div>
+
+  <div id="main">
+    <div id="dock">
+      <div id="dock-head">
+        <div class="dock-tab active" data-tab="fav">收藏夹</div>
+        <div class="dock-tab" data-tab="search">搜索</div>
+        <div class="dock-tab" data-tab="friend">好友</div>
+      </div>
+      <div id="dock-body"></div>
+      <div id="dock-foot">
+        <div class="dock-foot-btn" id="favAdd">＋ 新建</div>
+        <div class="dock-foot-btn" id="favImport">⇩ 导入</div>
+        <div class="dock-foot-btn" id="favExport">⇧ 导出</div>
+      </div>
+    </div>
+    <div id="mapwrap">
+      <div id="map"></div>
+      <div id="tipbar"></div>
+      <div id="drawhint"></div>
+      <div id="zoombar">
+        <div class="zb" id="zIn">＋</div>
+        <div class="zb lvl" id="zLvl">4</div>
+        <div class="zb" id="zOut">－</div>
+        <div class="zb" id="zUp">▲</div>
+        <div class="zb" id="zLe">◀</div>
+        <div class="zb" id="zRi">▶</div>
+        <div class="zb" id="zDo">▼</div>
+      </div>
+      <div id="eagle">
+        <div class="eg-toggle" id="eagleToggle">鹰眼</div>
+        <div class="eg-h"><span>◎ 鹰眼</span><span style="cursor:pointer" id="eagleClose">×</span></div>
+        <div class="eg-body"><div id="eagleMap"></div></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="statusbar">
+    <div class="st"><span>⌖</span> 经度 <b id="st-lng">--</b> 纬度 <b id="st-lat">--</b></div>
+    <div class="st">海拔 <b id="st-alt">--</b></div>
+    <div class="st">级别 <b id="st-zoom">4</b></div>
+    <div class="st" style="display:none" id="st-measure">测量 <b id="st-dist">--</b></div>
+    <div class="grow"></div>
+    <div class="st">对象 <b id="st-obj">0</b></div>
+    <div class="tb-chip">● 离线</div>
+  </div>
+</div>
+
+<div class="modal-mask" id="modalMask">
+  <div class="modal" id="modal">
+    <div class="m-h"><span id="modalTitle">标题</span><span class="x" id="modalClose" style="cursor:pointer;color:var(--hw-sub);font-weight:400">✕</span></div>
+    <div class="m-b" id="modalBody"></div>
+    <div class="m-f" id="modalFoot"></div>
+  </div>
+</div>
+
+<script src="leaflet.js"></script>
+<script src="jszip.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
