@@ -218,10 +218,18 @@ const eagleRect = L.rectangle(map.getBounds().pad(-0.5), { color: '#0A59F7', wei
 const $ = id => document.getElementById(id);
 function pad(n, d = 6) { return n.toFixed(d); }
 
+let _altThrottleTimer = null;
 map.on('mousemove', e => {
   $('st-lng').textContent = pad(e.latlng.lng);
   $('st-lat').textContent = pad(e.latlng.lat);
   $('st-alt').textContent = elevationEstimate(e.latlng.lat, e.latlng.lng) + ' m (估算)';
+  // 节流在线高程查询（600ms间隔）
+  clearTimeout(_altThrottleTimer);
+  _altThrottleTimer = setTimeout(() => {
+    queryElevationOnline(e.latlng.lat, e.latlng.lng).then(h => {
+      if (h !== null) $('st-alt').textContent = h + ' m';
+    }).catch(() => {});
+  }, 600);
 });
 map.on('zoomend moveend', () => {
   const z = map.getZoom();
@@ -252,31 +260,37 @@ function updateAltitude(lat, lng) {
 }
 
 /* 在线高程查询（open-elevation API，免费无需key） */
+let elevationFailCount = 0; // 连续失败计数
+const ELEV_FAIL_THRESHOLD = 3; // 连续失败3次后暂停在线查询
 async function queryElevationOnline(lat, lng) {
-  const key = lat.toFixed(4) + ',' + lng.toFixed(4);
+  if (!navigator.onLine) return null;
+  if (elevationFailCount >= ELEV_FAIL_THRESHOLD) return null; // 暂停在线查询
+  const key = lat.toFixed(5) + ',' + lng.toFixed(5);
   if (elevationCache.has(key)) return elevationCache.get(key);
   try {
     const url = `https://api.open-elevation.com/api/v1/lookup?locations=${lat.toFixed(6)},${lng.toFixed(6)}`;
     const ctrl = new AbortController();
-    const tid = setTimeout(() => ctrl.abort(), 3000);
+    const tid = setTimeout(() => ctrl.abort(), 4000);
     const resp = await fetch(url, { signal: ctrl.signal });
     clearTimeout(tid);
-    if (!resp.ok) return null;
+    if (!resp.ok) { elevationFailCount++; return null; }
     const data = await resp.json();
     const h = data && data.results && data.results[0] ? data.results[0].elevation : null;
     if (h !== null) {
+      elevationFailCount = 0; // 成功则重置失败计数
       if (elevationCache.size >= ELEV_CACHE_MAX) {
-        // 删除最早的缓存项
         elevationCache.delete(elevationCache.keys().next().value);
       }
       elevationCache.set(key, h);
     }
     return h;
   } catch (e) {
-    elevationOnline = false; // 查询失败，后续使用离线估算
+    elevationFailCount++;
     return null;
   }
 }
+/* 网络恢复时重置在线高程查询 */
+window.addEventListener('online', () => { elevationFailCount = 0; });
 
 /* 离线高程估算：基于纬度带与确定性伪地形模型
  * 针对中国西部/青藏高原区域优化（青海省平均海拔3000m+）
@@ -367,12 +381,18 @@ LargePointLayer.prototype.remove = function(){
 LargePointLayer.prototype.isOnMap = function(){ return this._added; };
 LargePointLayer.prototype._reset = function(){
   if(!this._map || !this._canvas) return;
-  const size = this._map.getSize();
-  const topLeft = this._map.containerPointToLayerPoint([0,0]);
-  L.DomUtil.setPosition(this._canvas, topLeft);
-  this._canvas.width = size.x; this._canvas.height = size.y;
-  this._canvas.style.width = size.x+'px'; this._canvas.style.height = size.y+'px';
-  this._redraw();
+  // 防抖：连续缩放/平移时避免频繁重绘
+  if (this._resetTimer) { clearTimeout(this._resetTimer); }
+  this._resetTimer = setTimeout(() => {
+    if (!this._canvas || !this._map) return;
+    const size = this._map.getSize();
+    const topLeft = this._map.containerPointToLayerPoint([0,0]);
+    L.DomUtil.setPosition(this._canvas, topLeft);
+    this._canvas.width = size.x; this._canvas.height = size.y;
+    this._canvas.style.width = size.x+'px'; this._canvas.style.height = size.y+'px';
+    this._redraw();
+    this._resetTimer = null;
+  }, 50);
 };
 LargePointLayer.prototype._animZoom = function(ev){
   if(!this._canvas) return;
@@ -590,16 +610,19 @@ function showHint(t){ $('drawhint').innerHTML = hintText[t] + ' <b id="hintCance
   $('hintCancel').onclick = cancelDraw; map.getContainer().style.cursor='crosshair'; }
 function hideHint(){ $('drawhint').style.display='none'; }
 
-/* 工具栏按钮绑定 */
+/* 工具栏按钮绑定（统一入口，避免重复绑定覆盖） */
 document.querySelectorAll('.tbtn').forEach(b => {
   b.onclick = () => {
     const t = b.dataset.tool;
-    if (t === 'del') { tempLayer.clearLayers(); drawLayer.clearLayers(); measureLayer.clearLayers(); drawPoints=[]; $('st-measure').style.display='none'; return; }
+    if (t === 'del') { tempLayer.clearLayers(); drawLayer.clearLayers(); measureLayer.clearLayers(); drawnItems.clearLayers(); drawPoints=[]; $('st-measure').style.display='none'; showTip('已清空临时标记'); setTimeout(hideTip,1500); return; }
     if (t === 'gps') { doLocate(); return; }
     if (t === 'capture') { captureMap(); return; }
-    if (t === 'search') { $('searchInput').focus(); return; }
+    if (t === 'search') { doSearch(); return; }
     if (t === 'edit') { toggleEditMode(); return; }
-    setTool(t);
+    if (t === 'tile-dl') { setTileDlMode(!tileDlMode); return; }
+    if (t === 'cable') { openCableTool(); return; }
+    if (t === '3d') { enter3DMode(); return; }
+    setTool(t); // label / track / polygon / measure-len / measure-area
   };
 });
 
@@ -1464,22 +1487,27 @@ function enter3DMode(){
 }
 
 function apply3DTransform(){
+  // 将3D变换应用于父容器 #mapwrap 而非 #map 本身
+  // 这样 Leaflet 的 getBoundingClientRect() 不受变换影响，坐标映射保持精确
+  const wrap = $('mapwrap');
   const mapEl = $('map');
-  mapEl.style.perspective = '1200px';
-  mapEl.style.transition = 'transform .5s ease';
-  mapEl.style.transform = `rotateX(${d3TiltAngle}deg) scale(1.06)`;
-  mapEl.style.transformOrigin = 'center 75%';
-  // 确保瓦片层和canvas层在3D变换下仍可交互
-  const panes = mapEl.querySelectorAll('.leaflet-pane');
-  panes.forEach(p => { p.style.transformStyle = 'preserve-3d'; });
+  wrap.style.perspective = '1200px';
+  wrap.style.transition = 'transform .5s ease';
+  wrap.style.transform = `rotateX(${d3TiltAngle}deg) scale(1.04)`;
+  wrap.style.transformOrigin = 'center 75%';
+  // 确保 #map 本身无变换，保持坐标精确
+  mapEl.style.transform = 'none';
+  mapEl.style.perspective = '';
 }
 
 function exit3DMode(){
   is3D = false;
+  const wrap = $('mapwrap');
   const mapEl = $('map');
+  wrap.style.transform = '';
+  wrap.style.perspective = '';
+  wrap.style.transition = '';
   mapEl.style.transform = '';
-  mapEl.style.perspective = '';
-  mapEl.style.transition = '';
   // 恢复3D前的地形叠加状态
   if (!terrainOverlayIn3D) toggleTerrainOverlay(false);
   // 移除3D控制面板
@@ -1772,7 +1800,7 @@ function flushImport(opts) {
   pendingImport.polys.forEach(p => { addToFav({ id: favId++, name: p.name, type: 'polygon', latlngs: p.latlngs, color: p.color }); added++; });
   // 点：分批路由
   const pts = pendingImport.points;
-  if (pts.length === 0) { pendingImport = { points: [], lines: [], polys: [] }; return added; }
+  if (pts.length === 0) { pendingImport = { points: [], lines: [], polys: [] }; renderFav(); return { added, bigCreated }; }
   if (pts.length >= BIG_THRESHOLD) {
     // 创建海量点图层
     const layerName = opts.name || ('点图层 ' + (bigLayers.length + 1) + '（' + pts.length.toLocaleString() + '点）');
@@ -1804,19 +1832,39 @@ function deleteBigLayer(node){
   renderFav();
 }
 
-/* DXF 解析（奥维支持导入 CAD 图纸：LINE / LWPOLYLINE / POINT） */
+/* DXF 解析（奥维支持导入 CAD 图纸：LINE / LWPOLYLINE / POINT / CIRCLE / ARC / TEXT） */
 function parseDXF(text) {
   const lines = text.split(/\r?\n/).map(s=>s.trim());
   // 组码->值 配对
   const pairs = [];
   for (let i=0;i<lines.length-1;i+=2){ pairs.push([lines[i], lines[i+1]]); }
   let n=0, inEntities=false, cur=null, curType=null, pts=[];
-  const flush=()=>{ if(!curType) return;
+  let circleData = null; // {center:[x,y], radius:r}
+  let arcData = null;    // {center:[x,y], radius:r, startAngle, endAngle}
+  let textData = null;   // {pos:[x,y], text:''}
+  const flush=()=>{
+    if(!curType) return;
     if(curType==='POINT' && pts.length){ const p=pts[0]; addParsed({type:'label',name:'DXF点'+(++n),lat:p[1],lng:p[0],color:pickColor()}); }
     else if(curType==='LINE' && pts.length>1){ addParsed({type:'track',name:'DXF线'+(++n),latlngs:pts.map(c=>L.latLng(c[1],c[0])),color:pickColor()}); }
     else if(curType==='LWPOLYLINE'){ if(pts.length>2) addParsed({type:'polygon',name:'DXF面'+(++n),latlngs:pts.map(c=>L.latLng(c[1],c[0])),color:pickColor()});
       else if(pts.length>1) addParsed({type:'track',name:'DXF线'+(++n),latlngs:pts.map(c=>L.latLng(c[1],c[0])),color:pickColor()}); }
-    curType=null; pts=[]; cur=null;
+    else if(curType==='CIRCLE' && circleData){
+      // 将圆近似为32边形
+      const segs=32, pts2=[]; const [cx,cy]=circleData.center, r=circleData.radius;
+      for(let i=0;i<=segs;i++){ const a=2*Math.PI*i/segs; pts2.push(L.latLng(cy+r*Math.sin(a), cx+r*Math.cos(a))); }
+      addParsed({type:'polygon',name:'DXF圆'+(++n),latlngs:pts2,color:pickColor()});
+    }
+    else if(curType==='ARC' && arcData){
+      // 将弧近似为16段
+      const segs=16, pts2=[]; const [cx,cy]=arcData.center, r=arcData.radius;
+      const sa=arcData.startAngle*Math.PI/180, ea=arcData.endAngle*Math.PI/180;
+      for(let i=0;i<=segs;i++){ const a=sa+(ea-sa)*i/segs; pts2.push(L.latLng(cy+r*Math.sin(a), cx+r*Math.cos(a))); }
+      addParsed({type:'track',name:'DXF弧'+(++n),latlngs:pts2,color:pickColor()});
+    }
+    else if(curType==='TEXT' && textData){
+      addParsed({type:'label',name:textData.text||('DXF文本'+(++n)),lat:textData.pos[1],lng:textData.pos[0],color:pickColor()});
+    }
+    curType=null; pts=[]; cur=null; circleData=null; arcData=null; textData=null;
   };
   for (let i=0;i<pairs.length;i++){
     const [code, val] = pairs[i];
@@ -1826,7 +1874,7 @@ function parseDXF(text) {
     if (code==='0'){
       flush();
       const t=val.toUpperCase();
-      if (t==='LINE'||t==='LWPOLYLINE'||t==='POINT'){ curType=t; pts=[]; }
+      if (t==='LINE'||t==='LWPOLYLINE'||t==='POINT'||t==='CIRCLE'||t==='ARC'||t==='TEXT'){ curType=t; pts=[]; circleData=null; arcData=null; textData=null; }
       else curType=null;
     } else if ((code==='10'||code==='11') && curType==='LINE'){
       const x=parseFloat(val), y=parseFloat(pairs[i+1]?.[1]||'NaN');
@@ -1834,8 +1882,26 @@ function parseDXF(text) {
     } else if (code==='10' && (curType==='LWPOLYLINE'||curType==='POINT')){
       const x=parseFloat(val), y=parseFloat(pairs[i+1]?.[1]||'NaN');
       if(!isNaN(x)&&!isNaN(y)) pts.push([x,y]);
-    } else if (code==='20' && curType==='POINT'){
-      // POINT 已通过 10/20 配对
+    } else if (code==='10' && (curType==='CIRCLE'||curType==='ARC')){
+      // 圆/弧圆心 X
+      const x=parseFloat(val), y=parseFloat(pairs[i+1]?.[1]||'NaN');
+      if(!isNaN(x)&&!isNaN(y)){
+        if(curType==='CIRCLE') circleData={center:[x,y],radius:0};
+        else arcData={center:[x,y],radius:0,startAngle:0,endAngle:0};
+      }
+    } else if (code==='40' && curType==='CIRCLE' && circleData){
+      circleData.radius=parseFloat(val);
+    } else if (code==='40' && curType==='ARC' && arcData){
+      arcData.radius=parseFloat(val);
+    } else if (code==='50' && curType==='ARC' && arcData){
+      arcData.startAngle=parseFloat(val);
+    } else if (code==='51' && curType==='ARC' && arcData){
+      arcData.endAngle=parseFloat(val);
+    } else if (code==='10' && curType==='TEXT'){
+      const x=parseFloat(val), y=parseFloat(pairs[i+1]?.[1]||'NaN');
+      if(!isNaN(x)&&!isNaN(y)) textData={pos:[x,y],text:''};
+    } else if (code==='1' && curType==='TEXT' && textData){
+      textData.text=val;
     }
   }
   flush();
@@ -1940,17 +2006,29 @@ function parseTileUrl(url) {
 }
 function buildCustomLayer(cfg) {
   if (cfg.quad) {
-    // QuadKey：用自定义函数生成 URL
+    // QuadKey：用正确的 tileXYToQuadKey 算法生成 URL
     return L.tileLayer(cfg.url, {
       maxZoom: cfg.maxZoom,
       tms: false,
       getTileUrl: (coords) => {
-        const s = coords.z + '' + coords.x + '' + coords.y;
-        return cfg.url.replace(/\{q\}/gi, s).replace(/\{z\}/gi, coords.z).replace(/\{x\}/gi, coords.x).replace(/\{y\}/gi, coords.y);
+        const qk = tileXYToQuadKey(coords.x, coords.y, coords.z);
+        return cfg.url.replace(/\{q\}/gi, qk).replace(/\{z\}/gi, coords.z).replace(/\{x\}/gi, coords.x).replace(/\{y\}/gi, coords.y);
       }
     });
   }
   return L.tileLayer(cfg.url, { maxZoom: cfg.maxZoom, subdomains: cfg.sub || '1234', tms: cfg.tms || false });
+}
+/* Bing/奥维 QuadKey 编码：将 (x, y, z) 按 bit 交错编码为四进制字符串 */
+function tileXYToQuadKey(x, y, z) {
+  let quadKey = '';
+  for (let i = z; i > 0; i--) {
+    let digit = 0;
+    const mask = 1 << (i - 1);
+    if ((x & mask) !== 0) digit += 1;
+    if ((y & mask) !== 0) digit += 2;
+    quadKey += digit;
+  }
+  return quadKey;
 }
 function switchCustomMap(id) {
   const m = customMaps.find(x => x.id === id); if (!m) return;
@@ -2217,23 +2295,6 @@ async function runTileDownload(bounds, urlTpl, zmin, zmax, conc, dir) {
   }, 500);
 }
 
-// 工具栏按钮绑定
-document.querySelectorAll('.tbtn').forEach(b => {
-  const t = b.dataset.tool;
-  if (t === 'tile-dl') b.onclick = () => setTileDlMode(!tileDlMode);
-  else if (t === 'cable') b.onclick = () => openCableTool();
-  else if (t === 'gps') b.onclick = () => doLocate();
-  else if (t === 'search') b.onclick = () => doSearch($('searchInput').value);
-  else if (t === 'capture') b.onclick = () => captureMap();
-  else if (t === 'edit') b.onclick = () => toggleEditMode();
-  else if (t === 'del') b.onclick = () => { measureLayer.clearLayers(); drawnItems.clearLayers(); drawLayer.clearLayers(); showTip('已清空临时标记'); setTimeout(hideTip,1500); };
-  else if (t === 'label') b.onclick = () => setTool('label');
-  else if (t === 'track') b.onclick = () => setTool('track');
-  else if (t === 'polygon') b.onclick = () => setTool('polygon');
-  else if (t === 'measure-len') b.onclick = () => setTool('measure-len');
-  else if (t === 'measure-area') b.onclick = () => setTool('measure-area');
-  else if (t === '3d') b.onclick = () => enter3DMode();
-});
 // Esc 取消下载模式
 const _origKeyHandler = null;
 
@@ -2253,13 +2314,3 @@ $('st-zoom').textContent = initZoom;
 $('tb-zoom').textContent = initZoom;
 $('zLvl').textContent = initZoom;
 $('tb-mapname').textContent = MAP_SOURCES[currentSourceKey].name;
-// 鼠标移动更新海拔（节流：在线查询频率控制）
-let altTimer=null;
-map.on('mousemove', e=>{ clearTimeout(altTimer); altTimer=setTimeout(()=>{
-  // 节流后的在线高程查询（状态栏已由基础mousemove实时更新估算值）
-  if (elevationOnline) {
-    queryElevationOnline(e.latlng.lat, e.latlng.lng).then(h => {
-      if (h !== null) $('st-alt').textContent = h + ' m';
-    }).catch(()=>{});
-  }
-},600); });
